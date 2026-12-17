@@ -11,6 +11,7 @@ yet and saying so is more useful than implying otherwise.
 
 ### Changed
 
+- The fancy-conformance pin moved from 0.62.0 to 0.64.0 (dev-only, no runtime change).
 - **CI: the lab-certificate gate verifies against the lab's rotated key list.**
   The lab's first signing key is retired: certificates it already issued still
   verify, and nothing new it signs ever can. Consumers do nothing.

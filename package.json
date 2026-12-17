@@ -57,7 +57,7 @@
   },
   "dependencies": {},
   "devDependencies": {
-    "@particle-academy/fancy-conformance": "^0.62.0",
+    "@particle-academy/fancy-conformance": "^0.64.0",
     "eslint": "^10.8.0",
     "tsup": "^8.5.0",
     "typescript": "^5.8.0",
