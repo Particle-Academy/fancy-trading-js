@@ -31,6 +31,8 @@ yet and saying so is more useful than implying otherwise.
 
 ### Security
 
+- Patch the cross-spawn development dependency tree for GHSA-ghv9-86vm-4v8m on Windows; the published package is unchanged.
+
 - Patch the Vite development dependency tree for GHSA-p4f5-76q4-ffq7; dev-server only; the published package is unchanged.
 
 - `source-map-js` is pinned forward to `^1.2.2` via `overrides`. Versions up to
