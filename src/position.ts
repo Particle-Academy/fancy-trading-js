@@ -77,7 +77,12 @@ export type Position = {
   readonly qty: Decimal;
   /** Open lots, oldest first. Empty when flat. */
   readonly lots: readonly Lot[];
-  /** Realised P&L accumulated on this position, in money units. */
+  /**
+   * Realised P&L accumulated on this position, in money units. Each
+   * closing fill is rounded to `moneyExp` before it is added (under FIFO and
+   * LIFO, each lot it closes), so closing in several steps can differ from one
+   * full close by up to half a unit each time.
+   */
   readonly realised: Decimal;
   /** Fees paid, tracked separately so the basis convention stays explicit. */
   readonly fees: Decimal;

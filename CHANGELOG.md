@@ -9,6 +9,8 @@ yet and saying so is more useful than implying otherwise.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Fixed
 
 - **Profit under average cost was wrong when the average price did not divide
@@ -38,6 +40,11 @@ yet and saying so is more useful than implying otherwise.
 
 ### Changed
 
+- Documented, not changed: each closing fill's realised P&L is rounded to `moneyExp`
+  (under FIFO and LIFO, each lot it closes). Closing in several steps can therefore
+  differ from one full close by up to half a unit each time: buy 1 at 10.00 and 2 at 20.00 on average cost, then sell one at a time at
+  20.00, and the three results add up to 9.99, not 10.00. The difference does not grow
+  with the size of the position. Use a finer `moneyExp` if you need it smaller.
 - Tests: the fancy-conformance pin moved from 0.71.0 to 0.72.0 (dev-only). No runtime change; nothing to do.
 - Tests: the fancy-conformance pin moved from 0.70.0 to 0.71.0 (dev-only). No runtime change; nothing to do.
 - Tests: the fancy-conformance pin moved from 0.64.0 to 0.70.0 (dev-only). No runtime change; nothing to do.

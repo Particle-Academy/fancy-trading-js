@@ -48,6 +48,9 @@ with `search-backend-packages` (stack `node`) and get the exact commands with
 - **Save `lot.cost` with an average-cost position.** `lot.price` is only the rounded
   average, for display; profit is worked out from `lot.cost`. `averagePrice` rounds
   half up, to the scale you pass or the first lot's price scale.
+- **Each closing fill's profit is rounded to `moneyExp`** (under FIFO and LIFO, each lot
+  it closes), so closing in several steps can differ from one full close by up to half
+  a unit each time. Use a finer `moneyExp` when that matters.
 - **Realised P&L depends on the cost basis** (FIFO, average, LIFO give different
   realised numbers for the same fills). Always report the method with the
   number.
