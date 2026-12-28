@@ -9,6 +9,33 @@ yet and saying so is more useful than implying otherwise.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Profit under average cost was wrong when the average price did not divide
+  evenly.** The average was rounded to the price's decimals, stored, and then
+  multiplied by the whole position. Buying 1,000 at 10.00 and 2,000 at 10.01 and
+  selling all 3,000 at 10.01 realised `0.00`; it is now `10.00`, the same as FIFO
+  and LIFO. The error grew with the size of the position, and with prices that
+  have few decimals. Unrealised P&L had the same error. FIFO and LIFO are unchanged.
+- **Average cost for inverse contracts used the wrong kind of average.** Buying 100
+  at 100 and 100 at 200 and selling 200 at 200 realised `0.33333333` instead of
+  `0.50000000`. Any average-cost inverse position opened at more than one price was
+  affected, with or without rounding.
+
+  **What you must do:** if you use `emptyPosition("average")`, upgrade, then replay
+  the fills of each position to correct its stored realised P&L and its open lots.
+  A position you saved earlier still loads, but it only holds the rounded price, so
+  it stays slightly wrong until you replay it. If you save positions, also save the
+  new `cost` on each lot. If you only use FIFO or LIFO, do nothing.
+
+### Added
+
+- `Lot.cost` (type `LotCost`): the exact total cost of an average-cost lot. Optional,
+  and absent on FIFO and LIFO lots.
+- `averagePrice` is documented as rounding half up. For an average-cost position it
+  now gives the exact average at any number of decimals you ask for, and the
+  break-even price for an inverse contract.
+
 ### Changed
 
 - Tests: the fancy-conformance pin moved from 0.71.0 to 0.72.0 (dev-only). No runtime change; nothing to do.

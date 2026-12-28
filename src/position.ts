@@ -54,7 +54,23 @@ export type Lot = {
   readonly price: Decimal;
   readonly acquiredAt: number;
   readonly id?: string;
+  /**
+   * Average cost only: what these units cost in total, before any rounding.
+   * Profit is worked out from this. `price` is then only the rounded average.
+   * Keep it when you save a position: without it, profit falls back to the
+   * rounded `price`.
+   */
+  readonly cost?: LotCost;
 };
+
+export type LotCost = {
+  /** Sum of qty * price, or of qty / price when `inverse`. */
+  readonly amount: Decimal;
+  readonly inverse: boolean;
+};
+
+/** Extra digits kept where a cost has to be divided, beyond the money scale. */
+const COST_GUARD_DIGITS = 12;
 
 export type Position = {
   /** Signed: positive is long, negative is short. */
@@ -114,9 +130,46 @@ function rescaleMoney(d: Decimal, inst: PnlInstrument, mode: Rounding): Decimal 
   return div(d, dec(1n, 0), inst.moneyExp, mode);
 }
 
-/** Weighted-average price across the open lots. Derived, never stored as truth. */
+/** What `qty` units are worth at `price`, in the unit the contract settles in. */
+function valueAt(qty: Decimal, price: Decimal, inst: PnlInstrument): Decimal {
+  return inst.contractType === "inverse"
+    ? div(qty, price, inst.moneyExp + COST_GUARD_DIGITS, "half-even")
+    : mul(qty, price);
+}
+
+function costOf(lot: Lot, inst: PnlInstrument): Decimal {
+  const inverse = inst.contractType === "inverse";
+  return lot.cost && lot.cost.inverse === inverse ? lot.cost.amount : valueAt(lot.qty, lot.price, inst);
+}
+
+/** P&L between two totals. An inverse contract's value falls as its price rises. */
+function pnlOf(cost: Decimal, exit: Decimal, long: boolean, inst: PnlInstrument): Decimal {
+  const gain = long === (inst.contractType === "inverse") ? sub(cost, exit) : sub(exit, cost);
+  return rescaleMoney(mul(gain, inst.multiplier), inst, inst.rounding ?? "half-up");
+}
+
+function averageOf(qty: Decimal, cost: LotCost, exp: number): Decimal {
+  return cost.inverse ? div(qty, cost.amount, exp, "half-up") : div(cost.amount, qty, exp, "half-up");
+}
+
+/** One lot carrying its exact total cost, with a rounded price for display. */
+function averageLot(qty: Decimal, amount: Decimal, inst: PnlInstrument, exp: number, acquiredAt: number): Lot {
+  const cost = { amount, inverse: inst.contractType === "inverse" };
+  return { qty, price: averageOf(qty, cost, exp), acquiredAt, cost };
+}
+
+/**
+ * Average price of the open lots, rounded HALF UP to `priceExp` (default: the
+ * scale of the first lot's price). For display: profit never uses this number.
+ *
+ * Under average cost it is the break-even price, inverse contracts included.
+ * Under FIFO and LIFO it is the plain quantity-weighted average, which for an
+ * inverse contract is not the break-even price.
+ */
 export function averagePrice(pos: Position, priceExp?: number): Decimal {
   if (pos.lots.length === 0) return ZERO(priceExp ?? 0);
+  const only = pos.lots.length === 1 ? pos.lots[0]! : undefined;
+  if (only?.cost) return averageOf(only.qty, only.cost, priceExp ?? only.price.exp);
   let totalQty = ZERO(0);
   let totalCost = ZERO(0);
   for (const l of pos.lots) {
@@ -126,6 +179,15 @@ export function averagePrice(pos: Position, priceExp?: number): Decimal {
   if (totalQty.v === 0n) return ZERO(priceExp ?? 0);
   const exp = priceExp ?? pos.lots[0]!.price.exp;
   return div(totalCost, totalQty, exp, "half-up");
+}
+
+function totalCost(lots: readonly Lot[], inst: PnlInstrument): Decimal {
+  return lots.reduce((sum, l) => add(sum, costOf(l, inst)), ZERO(0));
+}
+
+/** The finest price scale seen, so one coarse price does not blur the average. */
+function priceScale(lots: readonly Lot[], fill: Fill): number {
+  return Math.max(fill.price.exp, ...lots.map((l) => l.price.exp));
 }
 
 /**
@@ -139,7 +201,6 @@ export function applyFill(
 ): { position: Position; realisedDelta: Decimal } {
   if (sign(fill.qty) <= 0) throw new RangeError("fill qty must be positive");
 
-  const mode = inst.rounding ?? "half-up";
   const fee = fill.fee ?? ZERO(inst.moneyExp);
   const dir = fill.side === "buy" ? 1 : -1;
   const posDir = sign(pos.qty);
@@ -156,16 +217,20 @@ export function applyFill(
     const closing = cmp(remaining, openQty) <= 0 ? remaining : openQty;
 
     if (pos.basis === "average") {
-      const avg = averagePrice(pos, fill.price.exp);
-      // For a short, entry and exit swap: profit when exit < entry.
-      const pnl =
-        posDir > 0
-          ? closePnl(closing, avg, fill.price, inst)
-          : closePnl(closing, fill.price, avg, inst);
-      realisedDelta = add(realisedDelta, pnl);
-      // Average cost keeps ONE basis: reduce the quantity, never the price.
+      // Relieve a share of the exact cost, never quantity times a rounded average:
+      // the rounding would be multiplied by the whole position. A full close
+      // relieves all of it, so nothing is lost however it was built up.
+      const cost = totalCost(lots, inst);
       const left = sub(openQty, closing);
-      lots = left.v === 0n ? [] : [{ qty: left, price: avg, acquiredAt: pos.lots[0]?.acquiredAt ?? fill.at }];
+      const relieved =
+        left.v === 0n
+          ? cost
+          : div(mul(cost, closing), openQty, Math.max(cost.exp, inst.moneyExp + COST_GUARD_DIGITS), "half-even");
+      realisedDelta = add(realisedDelta, pnlOf(relieved, valueAt(closing, fill.price, inst), posDir > 0, inst));
+      lots =
+        left.v === 0n
+          ? []
+          : [averageLot(left, sub(cost, relieved), inst, priceScale(lots, fill), lots[0]?.acquiredAt ?? fill.at)];
     } else {
       let toClose = closing;
       const order = pos.basis === "fifo" ? lots : [...lots].reverse();
@@ -197,20 +262,9 @@ export function applyFill(
   if (remaining.v !== 0n) {
     lots.push({ qty: remaining, price: fill.price, acquiredAt: fill.at, id: fill.id });
     if (pos.basis === "average" && lots.length > 1) {
-      // Collapse to a single lot at the weighted average.
-      let q = ZERO(0);
-      let c = ZERO(0);
-      for (const l of lots) {
-        q = add(q, l.qty);
-        c = add(c, mul(l.qty, l.price));
-      }
-      lots = [
-        {
-          qty: q,
-          price: div(c, q, fill.price.exp, mode),
-          acquiredAt: lots[0]!.acquiredAt,
-        },
-      ];
+      // Collapse to a single lot that keeps the exact total cost.
+      const qty = lots.reduce((sum, l) => add(sum, l.qty), ZERO(0));
+      lots = [averageLot(qty, totalCost(lots, inst), inst, priceScale(lots, fill), lots[0]!.acquiredAt)];
     }
   }
 
@@ -240,6 +294,10 @@ export function unrealised(pos: Position, mark: Decimal, inst: PnlInstrument): D
   const long = sign(pos.qty) > 0;
   let total = ZERO(inst.moneyExp);
   for (const lot of pos.lots) {
+    if (lot.cost) {
+      total = add(total, pnlOf(costOf(lot, inst), valueAt(lot.qty, mark, inst), long, inst));
+      continue;
+    }
     total = add(
       total,
       long ? closePnl(lot.qty, lot.price, mark, inst) : closePnl(lot.qty, mark, lot.price, inst),

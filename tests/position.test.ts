@@ -9,6 +9,7 @@ import {
   type CostBasis,
   type Fill,
   type PnlInstrument,
+  type Position,
 } from "../src/position.ts";
 
 const equity: PnlInstrument = {
@@ -144,6 +145,94 @@ describe("inverse contracts are non-linear", () => {
     const inverseAnswer = closePnl(P("10000", 0), P("50000", 0), P("55000", 0), inverse);
     expect(formatDecimal(linearAnswer)).toBe("50000000.00000000");
     expect(formatDecimal(inverseAnswer)).toBe("0.01818182");
+  });
+});
+
+describe("average cost keeps the exact total cost", () => {
+  const run = (basis: CostBasis, inst: PnlInstrument, fills: Fill[]) => {
+    let pos = emptyPosition(basis, inst.moneyExp);
+    for (const f of fills) pos = applyFill(pos, f, inst).position;
+    return pos;
+  };
+  const inverse: PnlInstrument = { contractType: "inverse", multiplier: dec(1n, 0), moneyExp: 8 };
+
+  // The average price of 30,010 / 3,000 does not end. Rounded to 10.01 and then
+  // multiplied by 3,000 it lost the whole 10.00 of profit.
+  for (const basis of ["fifo", "average", "lifo"] as const) {
+    test(`${basis}: a full close realises the whole profit when the average does not end`, () => {
+      const pos = run(basis, equity, [
+        fill("buy", "1000", "10.00", 1),
+        fill("buy", "2000", "10.01", 2),
+        fill("sell", "3000", "10.01", 3),
+      ]);
+      expect(formatDecimal(pos.realised)).toBe("10.00");
+      expect(pos.lots).toEqual([]);
+    });
+
+    test(`${basis}: a short closes to the same total`, () => {
+      const pos = run(basis, equity, [
+        fill("sell", "1000", "10.01", 1),
+        fill("sell", "2000", "10.00", 2),
+        fill("buy", "3000", "10.00", 3),
+      ]);
+      expect(formatDecimal(pos.realised)).toBe("10.00");
+    });
+
+    test(`${basis}: an inverse contract closes to the same total`, () => {
+      // 100 * (1/100 - 1/200) + 100 * (1/200 - 1/200) = 0.5
+      const pos = run(basis, inverse, [
+        fill("buy", "100", "100.00", 1),
+        fill("buy", "100", "200.00", 2),
+        fill("sell", "200", "200.00", 3),
+      ]);
+      expect(formatDecimal(pos.realised)).toBe("0.50000000");
+    });
+  }
+
+  test("closing in parts adds up to the full close", () => {
+    const pos = run("average", equity, [
+      fill("buy", "1000", "10.00", 1),
+      fill("buy", "2000", "10.01", 2),
+      fill("sell", "600", "10.01", 3),
+      fill("sell", "2400", "10.01", 4),
+    ]);
+    // 600 and 2,400 of 3,000 units: 2.00 and 8.00
+    expect(formatDecimal(pos.realised)).toBe("10.00");
+  });
+
+  test("unrealised uses the exact cost too", () => {
+    const pos = run("average", equity, [fill("buy", "1000", "10.00", 1), fill("buy", "2000", "10.01", 2)]);
+    expect(formatDecimal(unrealised(pos, P("10.01", 2), equity))).toBe("10.00");
+  });
+
+  test("a coarser price later does not make the stored average coarser", () => {
+    const pos = run("average", equity, [
+      fill("buy", "1", "10.00", 1),
+      { side: "buy", qty: P("2", 0), price: P("20", 0), at: 2 },
+    ]);
+    expect(formatDecimal(pos.lots[0]!.price)).toBe("16.67");
+  });
+
+  test("the average price is rounded half up, at the scale asked for", () => {
+    const pos = run("average", equity, [fill("buy", "1", "10.00", 1), fill("buy", "2", "20.00", 2)]);
+    expect(formatDecimal(averagePrice(pos))).toBe("16.67");
+    expect(formatDecimal(averagePrice(pos, 6))).toBe("16.666667");
+  });
+
+  test("the average price of an inverse position is its break-even price", () => {
+    const pos = run("average", inverse, [fill("buy", "100", "100.00", 1), fill("buy", "100", "200.00", 2)]);
+    // 200 / (100/100 + 100/200) = 133.33
+    expect(formatDecimal(averagePrice(pos, 2))).toBe("133.33");
+    expect(formatDecimal(unrealised(pos, P("200.00", 2), inverse))).toBe("0.50000000");
+  });
+
+  test("a position saved before the exact cost was kept still works", () => {
+    const saved: Position = {
+      ...emptyPosition("average"),
+      qty: P("3", 0),
+      lots: [{ qty: P("3", 0), price: P("16.67", 2), acquiredAt: 1 }],
+    };
+    expect(formatDecimal(applyFill(saved, fill("sell", "3", "20.00", 2), equity).realisedDelta)).toBe("9.99");
   });
 });
 
